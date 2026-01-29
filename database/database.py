@@ -1,17 +1,45 @@
-import time
-import hashlib
-
 import sqlite3
 import os
 from contextlib import contextmanager
 import logging
-
-
+import time
+import hashlib
 
 logger = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, "dtel_database.db")
+
+CREATE_TABLES_SQL = [
+    """
+    CREATE TABLE IF NOT EXISTS groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_name TEXT UNIQUE NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS max_groups (
+        max_id INTEGER NOT NULL,
+        group_id INTEGER NOT NULL,
+        FOREIGN KEY (group_id) REFERENCES groups(id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS keys (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        api_key TEXT UNIQUE NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS group_api_keys (
+        key_id INTEGER NOT NULL,
+        group_id INTEGER NOT NULL,
+        FOREIGN KEY (key_id) REFERENCES keys(id),
+        FOREIGN KEY (group_id) REFERENCES groups(id)
+    )
+    """
+]
+
 
 @contextmanager
 def get_connection():
@@ -23,38 +51,37 @@ def get_connection():
     finally:
         conn.close()
 
-def check_db_status():
-    """Проверяет состояние базы данных"""
 
-    if not os.path.exists(DB_PATH):
-        logger.warning(f"Database file NOT FOUND! Expected path: {os.path.abspath(DB_PATH)}")
-        return False
+def check_db_status() -> bool:
+    """
+    Проверяет наличие БД и таблиц.
+    При отсутствии автоматически создаёт их.
+    """
+    db_exists = os.path.exists(DB_PATH)
 
     try:
         with get_connection() as conn:
             cursor = conn.cursor()
 
-            tables = ["groups", "max_groups", "keys", "group_api_keys"]
-            missing_tables = []
+            if not db_exists:
+                logger.warning("Database not found. Creating new database...")
 
-            for table in tables:
-                cursor.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (table,))
-                if not cursor.fetchone():
-                    missing_tables.append(table)
+            cursor.execute("PRAGMA foreign_keys = ON;")
 
-            if missing_tables:
-                return False
+            for sql in CREATE_TABLES_SQL:
+                cursor.execute(sql)
 
-            logging.info(f"Database initialized!")
+            conn.commit()
+
+            logger.info("Database initialized and ready")
             return True
 
     except sqlite3.Error as e:
-        logging.exception(f"Error SQLite: {e}")
+        logger.exception(f"SQLite error during DB init: {e}")
         return False
     except Exception as e:
-        logging.exception(f"Unexpected error: {e}")
+        logger.exception(f"Unexpected error during DB init: {e}")
         return False
-
 
 class Database:
 
@@ -94,13 +121,9 @@ class Database:
                 (api_key, group_name)
             )
             return cursor.fetchone() is not None
-        
-        
+
     @staticmethod
     def add_group(group_name: str) -> int:
-        """
-        Добавляет новую группу и возвращает её id
-        """
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -109,12 +132,9 @@ class Database:
             )
             conn.commit()
             return cursor.lastrowid
-        
+
     @staticmethod
     def create_api_key() -> str:
-        """
-        Генерирует и сохраняет новый API-ключ
-        """
         raw = f"{time.time()}"
         api_key = hashlib.sha256(raw.encode()).hexdigest()
 
@@ -127,12 +147,9 @@ class Database:
             conn.commit()
 
         return api_key
-    
+
     @staticmethod
     def link_group_to_max_chat(group_id: int, max_chat_id: int) -> None:
-        """
-        Связывает группу с MAX-чатом
-        """
         with get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
@@ -143,12 +160,9 @@ class Database:
                 (max_chat_id, group_id)
             )
             conn.commit()
-            
+
     @staticmethod
     def link_key_to_group(api_key: str, group_name: str) -> None:
-        """
-        Даёт API-ключу доступ к группе
-        """
         with get_connection() as conn:
             cursor = conn.cursor()
 
@@ -170,4 +184,3 @@ class Database:
                 (key_row["id"], group_row["id"])
             )
             conn.commit()
-
